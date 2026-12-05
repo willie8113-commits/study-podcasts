@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f4e79">
+<meta name="referrer" content="no-referrer">
+<title>Study Podcasts</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- LIBRARY -->
+  <section class="screen" id="lib">
+    <header class="bar"><h2>Study Podcasts</h2><button class="ic" id="refresh" title="Refresh from Google Drive">↻</button></header>
+    <div class="list" id="list">
+      <div id="acct" class="acct"></div>
+      <div class="sec">On this phone</div>
+      <div id="saved"></div>
+      <div class="sec">On Google Drive</div>
+      <div id="remote"></div>
+      <p class="hint" id="libHint">Saved podcasts play without a connection. Your place in each one is remembered.</p>
+    </div>
+    <div class="mini hidden" id="mini">
+      <div class="meta"><b id="miniTitle"></b><small id="miniLine"></small></div>
+      <button class="pp" id="miniPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="pIc"><path d="M7 4v16l13-8z"/></svg></button>
+      <div class="bar2"><i id="miniBar"></i></div>
+    </div>
+  </section>
+
+  <!-- PLAYER -->
+  <section class="screen off" id="ply">
+    <header class="bar"><button class="ic" id="back" aria-label="Back">‹</button><h2 id="plTitle"></h2><button class="ic" id="partsOpen" aria-label="Parts">☰</button></header>
+    <button class="partbtn" id="partBtn"><span class="k" id="pbK"></span><span class="t" id="pbT"></span><span class="chev">▾</span></button>
+    <div class="scriptbox" id="script"></div>
+    <button class="follow" id="follow">↓ Back to what's playing</button>
+    <div class="ctrls">
+      <div class="scrub" id="scrub"><div class="track"></div><div class="fill" id="fill"></div><div id="ticks"></div><div class="knob" id="knob"></div></div>
+      <div class="times"><span id="tNow">0:00</span><span id="tLeft"></span></div>
+      <div class="btns">
+        <button id="bPP" aria-label="Previous part"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg><small>part</small></button>
+        <button id="bLP" aria-label="Previous line"><svg viewBox="0 0 24 24"><path d="M18 5v14L7 12z"/></svg><small>line</small></button>
+        <button class="big" id="bPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="pIc"><path d="M7 4v16l13-8z"/></svg></button>
+        <button id="bLN" aria-label="Next line"><svg viewBox="0 0 24 24"><path d="M6 5v14l11-7z"/></svg><small>line</small></button>
+        <button id="bPN" aria-label="Next part"><svg viewBox="0 0 24 24"><path d="M4 5v14l11-7zM16 5h2v14h-2z"/></svg><small>part</small></button>
+      </div>
+      <div class="sub"><button id="speed">1×</button><span id="lineOf"></span><button id="sleep">☾ Sleep</button></div>
+    </div>
+    <div class="scrim" id="scrim"></div>
+    <div class="sheet" id="sheet"><div class="grab"></div><h3>Parts</h3><ul id="partList"></ul></div>
+  </section>
+
+  <div class="toast" id="toast"></div>
+</div>
+<audio id="aud" preload="auto"></audio>
+<script src="config.js"></script>
+<script src="app.js"></script>
+<script async defer src="https://accounts.google.com/gsi/client"></script>
+</body>
+</html>

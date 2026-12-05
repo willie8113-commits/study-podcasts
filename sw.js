@@ -1,5 +1,5 @@
 // Keeps the page itself on the phone, so it opens without a connection. Podcasts are stored by app.js (IndexedDB).
-const VERSION = 'sps-v3';
+const VERSION = 'sps-v4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

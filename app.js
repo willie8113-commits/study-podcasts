@@ -29,6 +29,7 @@ async function idb(store, mode, fn) {
   });
 }
 const allSaved = () => idb('meta', 'readonly', s => s.getAll());
+// (the list of what's on Drive is refreshed whenever the page opens with a valid sign-in, see start)
 const getBlob = id => idb('audio', 'readonly', s => s.get(id));
 async function removeSaved(id) { await idb('audio', 'readwrite', s => s.delete(id)); await idb('meta', 'readwrite', s => s.delete(id)); }
 
@@ -115,7 +116,7 @@ async function renderLib() {
     return `<div class="ep tap" data-open="${m.id}"><div class="art">${esc(artOf(m.title))}</div>
       <div class="meta"><b>${esc(m.title)}</b><small>${m.script ? `${m.script.parts.length} part${m.script.parts.length > 1 ? 's' : ''} · ` : ''}${fmt(sec)} · <span class="ok">✓ saved</span>${m.script ? '' : ' · no script'}</small>
       ${sec ? `<div class="prog"><i style="width:${Math.min(100, posOf(m.id) / sec * 100)}%"></i></div>` : ''}</div>
-      ${busy[m.id] ? `<button class="pill" disabled>${esc(busy[m.id])}</button>` : newer ? `<button class="pill" data-save="${m.id}">↻ Update</button>` : ''}
+      ${busy[m.id] ? `<button class="pill" disabled>${esc(busy[m.id])}</button>` : newer ? `<button class="pill" data-save="${m.id}">↻ Update</button>` : !m.script && CFG.clientId ? `<button class="pill" data-save="${m.id}">↻ Get script</button>` : ''}
       <button class="more" data-more="${m.id}" aria-label="More">⋮</button></div>`;
   }).join('') : '<p class="hint">Nothing saved yet. Save a podcast from Google Drive below.</p>';
 
@@ -157,11 +158,19 @@ async function saveOne(id) {
   busy[id] = 'Starting…'; renderLib();
   try {
     await getToken();
-    if (!r) { remote = await listDrive(); localStorage.remote = JSON.stringify(remote); r = remote.find(x => x.id === id); }
+    if (!r || !r.scriptId) { remote = await listDrive(); localStorage.remote = JSON.stringify(remote); r = remote.find(x => x.id === id); }
     if (!r) throw new Error('That podcast is no longer on Google Drive.');
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // ask the phone not to clear it
     let script = null;
     if (r.scriptId) script = await (await driveGet(`${API}/files/${r.scriptId}?alt=media`)).json();
+    // already saved and the MP3 hasn't changed: only the script is new, so keep the audio
+    const old = saved.find(m => m.id === id);
+    if (old && old.modified === r.modified && await getBlob(id)) {
+      await idb('meta', 'readwrite', s => s.put(Object.assign({}, old, { title: (script && script.title) || old.title, script, scriptModified: r.scriptModified })));
+      if (cur && cur.id === id) { const inPlayer = !$('ply').classList.contains('off'); closePodcast(); await openPodcast(id, inPlayer); }
+      delete busy[id]; renderLib(); toast(script ? 'Script added' : 'Up to date');
+      return;
+    }
     const res = await driveGet(`${API}/files/${id}?alt=media`);
     const total = +res.headers.get('content-length') || r.size, reader = res.body.getReader(), chunks = [];
     let got = 0;
@@ -382,4 +391,5 @@ renderLib().then(async () => {
   // reopen the last podcast where you left off (paused)
   const last = localStorage.last;
   if (last && saved.some(m => m.id === last)) await openPodcast(last, false);
+  if (token && token.exp > Date.now() + 60000) refreshDrive();   // still signed in: check Drive for new podcasts and scripts
 });

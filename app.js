@@ -88,6 +88,11 @@ async function drivePut(id, doc) {
     return r.json();
   }
 }
+const driveMeta = async (id, meta) => {                   // a file's details (here: the mark that says "the phone asked for more questions")
+  const r = await fetch(`${API}/files/${id}?fields=id,modifiedTime`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(meta) });
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch (e) {} throw new Error('Google Drive: ' + (m || 'HTTP ' + r.status)); }
+  return r.json();
+};
 // Everything this page can see is what the PC app uploaded (drive.file access): the Study Podcasts folder, its
 // folders, the MP3s and their script files.
 async function listDrive() {
@@ -437,8 +442,11 @@ function mergeQuiz(mine, doc) {       // mine = the copy on this phone (or null)
   const state = sa && sb ? (stamp(sb) > stamp(sa) ? sb : sa) : sa || sb || { at: '', quizId: quiz.id, now: blankNow() };
   state.now = Object.assign(blankNow(), state.now);
   const runs = [...new Map(((mine && mine.runs) || []).concat(doc.runs || []).map(r => [r.at, r])).values()].sort((x, y) => x.at < y.at ? -1 : 1);
-  const push = (state === sa && !!sa.at && (!sb || stamp(sa) > stamp(sb))) || runs.length > (doc.runs || []).length;
-  return { quiz, state, runs, push };
+  // a request for more questions is made here and answered by the PC (reply)
+  const mineReq = !!(mine && mine.request) && stamp(mine.request) > stamp(doc.request), request = mineReq ? mine.request : doc.request || null;
+  const reply = mine && stamp(mine.reply) > stamp(doc.reply) ? mine.reply : doc.reply || null;
+  const push = (state === sa && !!sa.at && (!sb || stamp(sa) > stamp(sb))) || runs.length > (doc.runs || []).length || mineReq;
+  return { quiz, state, runs, request, reply, push };
 }
 // ask: this call comes from a tap, so it may open Google's sign-in window when the hour-long sign-in has run out.
 async function syncQuizzes(ask, quiet) {
@@ -457,11 +465,15 @@ async function syncQuizzes(ask, quiet) {
       if (!doc || !doc.episode || !doc.quiz) continue;
       const mine = known || quizzes.find(x => x.episode === doc.episode) || null, m = mergeQuiz(mine, doc);
       let modified = f.modifiedTime;
-      if (m.push) modified = (await drivePut(f.id, Object.assign({}, doc, { quiz: m.quiz, state: m.state, runs: m.runs }))).modifiedTime;
-      const rec = { episode: doc.episode, fileId: f.id, modified, title: doc.title, parts: doc.parts || [], quiz: m.quiz, state: m.state, runs: m.runs, dirty: false };
+      if (m.push) modified = (await drivePut(f.id, Object.assign({}, doc, { quiz: m.quiz, state: m.state, runs: m.runs, request: m.request, reply: m.reply }))).modifiedTime;
+      let reqSent = mine ? mine.reqSent : '';
+      if (qWaiting(m) && reqSent !== m.request.at) { modified = (await driveMeta(f.id, { properties: { req: m.request.at } })).modifiedTime || modified; reqSent = m.request.at; }   // the PC looks for this mark
+      const rec = { episode: doc.episode, fileId: f.id, modified, title: doc.title, parts: doc.parts || [], quiz: m.quiz, state: m.state, runs: m.runs, request: m.request, reply: m.reply, reqSent, dirty: false };
+      if (mine && (m.quiz.questions || []).length > (mine.quiz.questions || []).length) toast(`${m.quiz.questions.length - mine.quiz.questions.length} new questions in "${doc.title}"`, 4000);
       // an answer given while this was running stays, and goes out on the next round
       const live = Q && Q.episode === rec.episode ? Q : (await idb('quiz', 'readonly', s => s.get(rec.episode)));
       if (live && live.state.quizId === rec.quiz.id && stamp(live.state) > stamp(rec.state)) { rec.state = live.state; rec.runs = live.runs.length > rec.runs.length ? live.runs : rec.runs; rec.dirty = true; qAgain = true; }
+      if (live && stamp(live.request) > stamp(rec.request)) { rec.request = live.request; rec.dirty = true; qAgain = true; }
       await putQuiz(rec);
     }
   } catch (e) { if (!quiet) qErr = e.message; }
@@ -469,8 +481,8 @@ async function syncQuizzes(ask, quiet) {
   await loadQuizzes();
   if (Q) {
     const f = quizzes.find(x => x.episode === Q.episode);
-    if (f && !(Q.dirty && f.state.quizId === Q.state.quizId && stamp(Q.state) > stamp(f.state))) {
-      const changed = JSON.stringify([f.quiz.id, f.quiz.at, f.state, f.runs]) !== JSON.stringify([Q.quiz.id, Q.quiz.at, Q.state, Q.runs]);
+    if (f && !(Q.dirty && ((f.state.quizId === Q.state.quizId && stamp(Q.state) > stamp(f.state)) || stamp(Q.request) > stamp(f.request)))) {
+      const changed = JSON.stringify([f.quiz.id, f.quiz.at, f.state, f.runs]) !== JSON.stringify([Q.quiz.id, Q.quiz.at, Q.state, Q.runs]);   // (qNote below redraws the rest)
       Q = f; if (changed) renderQuiz();
     }
   }
@@ -478,9 +490,18 @@ async function syncQuizzes(ask, quiet) {
   if (!$('lib').classList.contains('off')) renderLib();
   if (qAgain) { qAgain = false; syncQuizzes(); }
 }
+// asked for more questions, and the PC has not finished (or not started) them
+const qWaiting = z => !!z.request && !(z.reply && z.reply.req === z.request.at && !z.reply.working);
+const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function qNote() {
   if (!Q) return;
   const d = Q.dirty;
+  const rq = Q.request, rp = Q.reply && rq && Q.reply.req === rq.at ? Q.reply : null, wait = qWaiting(Q), an = $('qAskNote');
+  an.className = 'st ' + (!rq ? '' : wait ? 'wait' : rp.ok ? 'ok' : 'bad');
+  an.textContent = !rq ? '' : rp && rp.working ? `The PC started writing ${rq.count} questions at ${clock(rp.at)}. They usually take 5–15 minutes.`
+    : wait ? (Q.reqSent === rq.at ? `Asked for ${rq.count} questions at ${clock(rq.at)}. The PC writes them when Study Podcast Studio is open.` : `${rq.count} questions asked for, but the request has not reached Google Drive yet. Tap ↻ when you are online.`)
+    : rp.ok ? `${rp.added} questions were added at ${clock(rp.at)}.` : `The PC could not write them: ${rp.error || 'unknown error'}`;
+  $('qAsk').disabled = wait;
   $('qSyncBtn').classList.toggle('spin', qBusy);
   $('qNote').innerHTML = qBusy ? '<span class="dot off"></span>Syncing with the PC…'
     : qErr ? `<span class="dot off"></span>Not synced: ${esc(qErr)}`
@@ -571,6 +592,15 @@ $('qRetry').onclick = () => {
   Q.state.now = Object.assign(blankNow(), { only: miss }); qSave(); renderQuiz(); $('qList').scrollTop = 0;
 };
 $('qSyncBtn').onclick = () => syncQuizzes(true);
+// More questions: Claude writes them on the PC, so this leaves a request in the quiz file for the PC app to find.
+$('qAsk').onclick = () => {
+  if (!Q || qWaiting(Q)) return;
+  Q.request = { at: new Date().toISOString(), count: +$('qAskN').value || 10, focus: $('qAskFocus').value.trim() };
+  Q.dirty = true; putQuiz(Q).catch(e => toast(e.message));
+  $('qAskFocus').value = ''; qNote();
+  syncQuizzes(true);
+};
+setInterval(() => { if (Q && qWaiting(Q) && !document.hidden) syncQuizzes(); }, 60000);   // waiting for the PC: look once a minute
 $('qBack').onclick = () => history.state === 'quiz' ? history.back() : showLib();
 $('plQuiz').onclick = () => cur && cur.script && openQuiz(cur.script.episode);
 addEventListener('online', () => syncQuizzes());             // back online: send what was answered offline, fetch what is newer

@@ -135,3 +135,13 @@ header.bar .ic:active{background:var(--blue-bg)}
 .why li{margin-bottom:3px}.why q{color:var(--ink)}
 .why .qf{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .why .lis{font-size:13px;color:var(--blue);border:1px solid var(--blue);border-radius:20px;padding:5px 12px}
+.more{background:#fff;border:1px dashed var(--line2);border-radius:12px;padding:14px;margin:8px 0 20px}
+.more b{display:block;font-size:14.5px;margin-bottom:6px}
+.more .st{font-size:13.5px;margin-bottom:8px}.more .st:empty{display:none}
+.more .st.ok{color:var(--strong)}.more .st.bad{color:var(--red)}.more .st.wait{color:var(--warn)}
+.more .row{display:flex;gap:8px;margin-bottom:8px}
+.more select,.more input{font:inherit;font-size:15px;border:1px solid var(--line2);border-radius:10px;padding:9px 10px;background:#fff;color:var(--ink);min-width:0}
+.more input{flex:1}
+.more #qAsk{display:block;width:100%;border:1px solid var(--blue);color:var(--blue);border-radius:10px;padding:11px;font-weight:600}
+.more #qAsk:disabled{opacity:.45}
+.more small{display:block;color:var(--muted);font-size:12.5px;margin-top:8px}

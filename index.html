@@ -20,6 +20,8 @@
       <div id="acct" class="acct"></div>
       <div class="sec">On this phone</div>
       <div id="saved"></div>
+      <div class="sec hidden" id="quizSec">Quizzes</div>
+      <div id="quizzes"></div>
       <div class="sec">On Google Drive</div>
       <div id="remote"></div>
       <p class="hint" id="libHint">Saved podcasts play without a connection. Your place in each one is remembered.</p>
@@ -33,7 +35,7 @@
 
   <!-- PLAYER -->
   <section class="screen off" id="ply">
-    <header class="bar"><button class="ic" id="back" aria-label="Back">‹</button><h2 id="plTitle"></h2><button class="ic" id="partsOpen" aria-label="Parts">☰</button></header>
+    <header class="bar"><button class="ic" id="back" aria-label="Back">‹</button><h2 id="plTitle"></h2><button class="ic hidden" id="plQuiz" aria-label="Quiz for this podcast">📝</button><button class="ic" id="partsOpen" aria-label="Parts">☰</button></header>
     <button class="partbtn" id="partBtn"><span class="k" id="pbK"></span><span class="t" id="pbT"></span><span class="chev">▾</span></button>
     <div class="scriptbox" id="script"></div>
     <button class="follow" id="follow">↓ Back to what's playing</button>
@@ -51,6 +53,20 @@
     </div>
     <div class="scrim" id="scrim"></div>
     <div class="sheet" id="sheet"><div class="grab"></div><h3>Parts</h3><ul id="partList"></ul></div>
+  </section>
+
+  <!-- QUIZ -->
+  <section class="screen off" id="quiz">
+    <header class="bar"><button class="ic" id="qBack" aria-label="Back">‹</button><h2 id="qTitle"></h2><button class="ic" id="qSyncBtn" title="Sync with the PC" aria-label="Sync">↻</button></header>
+    <div class="qbar">
+      <span class="seg" id="qMode"><button data-m="practice">Answers as I go</button><button data-m="exam">Grade at the end</button></span>
+      <button class="lnk hidden" id="qRetry">Retry missed</button><button class="lnk hidden" id="qReset">Start over</button>
+    </div>
+    <div class="list" id="qList">
+      <div class="acct" id="qNote"></div>
+      <div id="qScore"></div>
+      <div id="qBody"></div>
+    </div>
   </section>
 
   <div class="toast" id="toast"></div>

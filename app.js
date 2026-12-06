@@ -1,4 +1,4 @@
-// Study Podcasts: the phone page. Lists the podcasts the Study Podcast Studio app uploaded to Google Drive, saves
+// Study Podcasts: the phone page (quizzes included, see "quizzes" below). Lists the podcasts the Study Podcast Studio app uploaded to Google Drive, saves
 // them on the phone (so they play offline), and plays them with the script alongside: the line being read is
 // highlighted, any line can be tapped to jump there, and you can skip by line or by part (also from the lock
 // screen). Line times come from the "<name>.script.json" file the PC app uploads next to each MP3.
@@ -15,9 +15,15 @@ function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList
 
 /* ---------------- storage on the phone (IndexedDB) ---------------- */
 // "audio": MP3 blobs by Drive file ID. "meta": { id, name, title, folder, size, modified, savedAt, script }.
+// "quiz": one per podcast, { episode, fileId, modified, title, parts, quiz, state, runs, dirty } (see quizzes below).
 const dbp = new Promise((res, rej) => {
-  const r = indexedDB.open('study-podcasts', 1);
-  r.onupgradeneeded = () => { r.result.createObjectStore('audio'); r.result.createObjectStore('meta', { keyPath: 'id' }); };
+  const r = indexedDB.open('study-podcasts', 2);
+  r.onupgradeneeded = () => {
+    const d = r.result, have = d.objectStoreNames;
+    if (!have.contains('audio')) d.createObjectStore('audio');
+    if (!have.contains('meta')) d.createObjectStore('meta', { keyPath: 'id' });
+    if (!have.contains('quiz')) d.createObjectStore('quiz', { keyPath: 'episode' });
+  };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function idb(store, mode, fn) {
@@ -72,6 +78,16 @@ async function driveGet(url) {
     return r;
   }
 }
+// New content for a file the PC app made (a quiz file: the answers given on this phone).
+async function drivePut(id, doc) {
+  for (let i = 0; ; i++) {
+    const r = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media&fields=id,modifiedTime`,
+      { method: 'PATCH', headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(doc) });
+    if (r.status === 401 && i === 0) { token = null; delete sessionStorage.token; continue; }
+    if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch (e) {} throw new Error('Google Drive: ' + (m || 'HTTP ' + r.status)); }
+    return r.json();
+  }
+}
 // Everything this page can see is what the PC app uploaded (drive.file access): the Study Podcasts folder, its
 // folders, the MP3s and their script files.
 async function listDrive() {
@@ -101,6 +117,7 @@ async function refreshDrive() {
   try { remote = await listDrive(); localStorage.remote = JSON.stringify(remote); }
   catch (e) { driveErr = e.message; }
   $('refresh').classList.remove('spin'); renderLib();
+  if (!driveErr) syncQuizzes();
 }
 async function renderLib() {
   saved = (await allSaved()).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
@@ -119,6 +136,17 @@ async function renderLib() {
       ${busy[m.id] ? `<button class="pill" disabled>${esc(busy[m.id])}</button>` : newer ? `<button class="pill" data-save="${m.id}">↻ Update</button>` : !m.script && CFG.clientId ? `<button class="pill" data-save="${m.id}">↻ Get script</button>` : ''}
       <button class="more" data-more="${m.id}" aria-label="More">⋮</button></div>`;
   }).join('') : '<p class="hint">Nothing saved yet. Save a podcast from Google Drive below.</p>';
+
+  await loadQuizzes();
+  $('quizSec').classList.toggle('hidden', !quizzes.length);
+  $('quizzes').innerHTML = quizzes.map(z => {
+    const all = z.quiz.questions || [], now = z.state.now, list = now.only ? all.filter(q => now.only.includes(q.n)) : all;
+    const nAns = list.filter(q => (now.answers[q.n] || []).length).length, last = z.runs[z.runs.length - 1];
+    const fin = list.length > 0 && list.every(q => now.done || now.shown[q.n]);
+    return `<div class="ep tap" data-quiz="${esc(z.episode)}"><div class="art qz">📝</div>
+      <div class="meta"><b>${esc(z.title || z.quiz.title || 'Quiz')}</b><small>${all.length} question${all.length === 1 ? '' : 's'} · ${fin && last ? `last score ${last.right} / ${last.total}` : nAns ? `${nAns} of ${list.length} answered` : last ? `last score ${last.right} / ${last.total}` : 'not started'}${z.dirty ? ' · not sent to the PC yet' : ''}</small>
+      ${list.length ? `<div class="prog"><i style="width:${nAns / list.length * 100}%"></i></div>` : ''}</div></div>`;
+  }).join('');
 
   let html = '';
   if (!CFG.clientId) html = '<div class="note">Setup isn\'t finished: this page needs its Google sign-in client ID (in config.js).</div>';
@@ -139,7 +167,8 @@ async function renderLib() {
 }
 $('refresh').onclick = refreshDrive;
 $('list').addEventListener('click', async e => {
-  const sv = e.target.closest('[data-save]'), mo = e.target.closest('[data-more]'), op = e.target.closest('[data-open]');
+  const sv = e.target.closest('[data-save]'), mo = e.target.closest('[data-more]'), op = e.target.closest('[data-open]'), qz = e.target.closest('[data-quiz]');
+  if (qz) return openQuiz(qz.dataset.quiz);
   if (sv) { e.stopPropagation(); return saveOne(sv.dataset.save); }
   if (mo) {
     e.stopPropagation();
@@ -227,13 +256,18 @@ function closePodcast() {
   renderMini();
 }
 function showPlayer() {
-  $('lib').classList.add('off'); $('ply').classList.remove('off');
+  $('quiz').classList.add('off'); $('lib').classList.add('off'); $('ply').classList.remove('off');
   if (history.state !== 'player') history.pushState('player', '');
   requestAnimationFrame(() => scrollToLine(curLine, false));
 }
-function showLib() { sheet(false); $('ply').classList.add('off'); $('lib').classList.remove('off'); renderLib(); }
+function showLib() { sheet(false); $('quiz').classList.add('off'); $('ply').classList.add('off'); $('lib').classList.remove('off'); renderLib(); }
 $('back').onclick = () => history.state === 'player' ? history.back() : showLib();
-addEventListener('popstate', () => { if (!$('ply').classList.contains('off')) showLib(); });   // the phone's back button
+addEventListener('popstate', () => {                      // the phone's back button
+  const st = history.state;
+  if (st === 'quiz' && Q) return $('quiz').classList.remove('off');
+  if (st === 'player' && cur) { $('quiz').classList.add('off'); $('lib').classList.add('off'); $('ply').classList.remove('off'); renderMini(); return; }
+  showLib();
+});
 
 function buildPlayer() {
   $('plTitle').textContent = cur.title;
@@ -243,7 +277,7 @@ function buildPlayer() {
     P.lines.slice(p.first, p.last + 1).map((l, j) => `<div class="ln" data-i="${p.first + j}">${multi ? `<span class="chip ${P.speakers.indexOf(l.sp) % 2 ? 'd' : 'm'}">${esc(l.sp)}</span>` : ''}${html(l.text)}</div>`).join('')).join('');
   $('partList').innerHTML = P.parts.map((p, i) => `<li data-p="${i}"><span class="k">${p.n}</span><span class="t">${esc(p.title)}</span><span class="d">${p.dur ? fmt(p.dur) : ''}</span></li>`).join('');
   $('speed').textContent = speed + '×';
-  buildTicks();
+  buildTicks(); plQuizBtn();
 }
 function buildTicks() { $('ticks').innerHTML = P && P.total ? P.parts.slice(1).map(p => `<div class="tick" style="left:${p.start / P.total * 100}%"></div>`).join('') : ''; }
 
@@ -383,8 +417,167 @@ if ('mediaSession' in navigator) {
   h('seekto', d => seek(d.seekTime));
 }
 
+/* ---------------- quizzes ---------------- */
+// The PC app keeps one "<podcast>.quiz.json" per podcast on Drive: the questions Claude wrote, the answers so far
+// and the finished attempts. This page keeps a copy (so quizzes work offline), and both sides write their answers
+// back. When the two differ, the newer answers win (and the newer questions, which only the PC writes); finished
+// attempts are combined. The same rule is in the PC app (app/app.js, quizMerge).
+const LET = 'ABCDEFGH';
+let quizzes = [], Q = null, qBusy = false, qAgain = false, qErr = '', qTimer = 0;
+let qMode = localStorage.quizMode === 'exam' ? 'exam' : 'practice';
+const blankNow = () => ({ answers: {}, shown: {}, only: null, done: false, logged: false });
+const stamp = x => (x && x.at) || '';
+const tokenOk = () => !!(token && token.exp > Date.now() + 60000);
+async function loadQuizzes() { quizzes = (await idb('quiz', 'readonly', s => s.getAll())).sort((a, b) => String(a.title).localeCompare(String(b.title), undefined, { numeric: true })); }
+const putQuiz = rec => idb('quiz', 'readwrite', s => s.put(rec));
+function mergeQuiz(mine, doc) {       // mine = the copy on this phone (or null), doc = the file on Drive
+  const quiz = mine && mine.quiz && stamp(mine.quiz) > stamp(doc.quiz) ? mine.quiz : doc.quiz;
+  const fits = st => st && st.now && st.quizId === quiz.id;
+  const sa = mine && fits(mine.state) ? mine.state : null, sb = fits(doc.state) ? doc.state : null;
+  const state = sa && sb ? (stamp(sb) > stamp(sa) ? sb : sa) : sa || sb || { at: '', quizId: quiz.id, now: blankNow() };
+  state.now = Object.assign(blankNow(), state.now);
+  const runs = [...new Map(((mine && mine.runs) || []).concat(doc.runs || []).map(r => [r.at, r])).values()].sort((x, y) => x.at < y.at ? -1 : 1);
+  const push = (state === sa && !!sa.at && (!sb || stamp(sa) > stamp(sb))) || runs.length > (doc.runs || []).length;
+  return { quiz, state, runs, push };
+}
+// ask: this call comes from a tap, so it may open Google's sign-in window when the hour-long sign-in has run out.
+async function syncQuizzes(ask, quiet) {
+  if (!CFG.clientId || !navigator.onLine || (!ask && !tokenOk())) return qNote();
+  if (qBusy) { qAgain = true; return; }
+  qBusy = true; qErr = ''; qNote();
+  try {
+    await getToken();
+    const q = new URLSearchParams({ q: "trashed=false and properties has { key='sps' and value='quiz' }", pageSize: '1000', fields: 'files(id,name,modifiedTime)' });
+    const files = (await (await driveGet(`${API}/files?${q}`)).json()).files || [];
+    await loadQuizzes();
+    for (const f of files) {
+      const known = quizzes.find(x => x.fileId === f.id);
+      if (known && !known.dirty && known.modified === f.modifiedTime) continue;
+      const doc = await (await driveGet(`${API}/files/${f.id}?alt=media`)).json();
+      if (!doc || !doc.episode || !doc.quiz) continue;
+      const mine = known || quizzes.find(x => x.episode === doc.episode) || null, m = mergeQuiz(mine, doc);
+      let modified = f.modifiedTime;
+      if (m.push) modified = (await drivePut(f.id, Object.assign({}, doc, { quiz: m.quiz, state: m.state, runs: m.runs }))).modifiedTime;
+      const rec = { episode: doc.episode, fileId: f.id, modified, title: doc.title, parts: doc.parts || [], quiz: m.quiz, state: m.state, runs: m.runs, dirty: false };
+      // an answer given while this was running stays, and goes out on the next round
+      const live = Q && Q.episode === rec.episode ? Q : (await idb('quiz', 'readonly', s => s.get(rec.episode)));
+      if (live && live.state.quizId === rec.quiz.id && stamp(live.state) > stamp(rec.state)) { rec.state = live.state; rec.runs = live.runs.length > rec.runs.length ? live.runs : rec.runs; rec.dirty = true; qAgain = true; }
+      await putQuiz(rec);
+    }
+  } catch (e) { if (!quiet) qErr = e.message; }
+  qBusy = false;
+  await loadQuizzes();
+  if (Q) {
+    const f = quizzes.find(x => x.episode === Q.episode);
+    if (f && !(Q.dirty && f.state.quizId === Q.state.quizId && stamp(Q.state) > stamp(f.state))) {
+      const changed = JSON.stringify([f.quiz.id, f.quiz.at, f.state, f.runs]) !== JSON.stringify([Q.quiz.id, Q.quiz.at, Q.state, Q.runs]);
+      Q = f; if (changed) renderQuiz();
+    }
+  }
+  qNote(); plQuizBtn();
+  if (!$('lib').classList.contains('off')) renderLib();
+  if (qAgain) { qAgain = false; syncQuizzes(); }
+}
+function qNote() {
+  if (!Q) return;
+  const d = Q.dirty;
+  $('qSyncBtn').classList.toggle('spin', qBusy);
+  $('qNote').innerHTML = qBusy ? '<span class="dot off"></span>Syncing with the PC…'
+    : qErr ? `<span class="dot off"></span>Not synced: ${esc(qErr)}`
+    : !navigator.onLine ? `<span class="dot off"></span>Offline. ${d ? 'Your answers are kept on this phone and sent when you are back online.' : 'This quiz is saved on the phone.'}`
+    : d && !tokenOk() ? '<span class="dot off"></span>Answers not sent to the PC yet. Tap ↻ to sync.'
+    : d ? '<span class="dot off"></span>Sending your answers…'
+    : tokenOk() ? '<span class="dot"></span>In sync with the PC' : '<span class="dot off"></span>Tap ↻ to check the PC for changes.';
+}
+function plQuizBtn() { $('plQuiz').classList.toggle('hidden', !(cur && cur.script && quizzes.some(z => z.episode === cur.script.episode))); }
+// a change made here: stamp it, keep it on the phone, and send it a moment later (if online and signed in)
+function qSave() {
+  Q.state.at = new Date().toISOString(); Q.state.quizId = Q.quiz.id; Q.dirty = true;
+  putQuiz(Q).catch(e => toast(e.message));
+  clearTimeout(qTimer); qTimer = setTimeout(() => syncQuizzes(), 3000);
+}
+async function openQuiz(episode) {
+  await loadQuizzes();
+  const z = quizzes.find(x => x.episode === episode); if (!z) return toast('That quiz is not on this phone.');
+  Q = z; qErr = '';
+  renderQuiz(); $('qList').scrollTop = 0;
+  $('lib').classList.add('off'); $('quiz').classList.remove('off');
+  if (history.state !== 'quiz') history.pushState('quiz', '');
+  if (localStorage.signedIn) syncQuizzes(true, true);       // opening a quiz is a tap, so the sign-in can be renewed here
+}
+function renderQuiz() {
+  if (!Q) return;
+  const all = Q.quiz.questions || [], now = Q.state.now, list = now.only ? all.filter(q => now.only.includes(q.n)) : all;
+  const shown = q => now.done || !!now.shown[q.n], ans = q => now.answers[q.n] || [];
+  const right = q => { const a = ans(q); return a.length === q.answer.length && q.answer.every(i => a.includes(i)); };
+  const nShown = list.filter(shown).length, nRight = list.filter(q => shown(q) && right(q)).length, nAns = list.filter(q => ans(q).length).length;
+  const finished = list.length > 0 && nShown === list.length, missed = list.filter(q => shown(q) && !right(q)).map(q => q.n);
+  if (finished && !now.logged) { now.logged = true; Q.runs.push({ at: new Date().toISOString(), right: nRight, total: list.length, missed: list.filter(q => !right(q)).map(q => q.n), part: !!now.only }); qSave(); }
+  $('qTitle').textContent = Q.title || Q.quiz.title || 'Quiz';
+  document.querySelectorAll('#qMode button').forEach(b => b.classList.toggle('on', b.dataset.m === qMode));
+  $('qRetry').classList.toggle('hidden', !(finished && missed.length));
+  $('qReset').classList.toggle('hidden', !(nAns || now.only));
+  $('qScore').innerHTML = finished
+    ? `<div class="qscore"><span class="big">${nRight} / ${list.length}</span><div><b>${Math.round(nRight / list.length * 100)}%</b>${now.only ? ' on the questions you retried' : ''}<small>${missed.length ? 'Missed: question' + (missed.length > 1 ? 's ' : ' ') + missed.join(', ') : 'All correct.'}</small></div></div>`
+    : `<p class="qsum">${nAns} of ${list.length} answered${qMode === 'practice' ? ` · ${nRight} of ${nShown} checked are correct` : ''}${now.only ? ' · retrying missed questions' : ''}</p>`;
+  const pod = saved.find(m => m.script && m.script.episode === Q.episode);
+  $('qBody').innerHTML = list.map(q => {
+    const a = ans(q), sh = shown(q), ok = sh && right(q), part = sh && q.podcast_part && (Q.parts || []).find(p => p.n === q.podcast_part);
+    const mark = i => !sh ? '' : q.answer.includes(i) ? `<span class="mk">✓ ${a.includes(i) ? 'your answer' : 'correct answer'}</span>` : a.includes(i) ? '<span class="mk">✗ your answer</span>' : '';
+    return `<div class="q ${sh ? 'shown ' + (ok ? 'right' : 'wrong') : ''}" data-n="${q.n}">
+      <div class="qh">Question ${q.n}${q.type === 'select_all' ? '<span class="tag">select all that apply</span>' : ''}${sh ? `<span class="tag ${ok ? 'ok' : 'bad'}">${ok ? '✓ correct' : a.length ? '✗ incorrect' : '✗ not answered'}</span>` : ''}</div>
+      <div class="qs">${esc(q.stem)}</div>
+      ${q.options.map((o, i) => `<div class="opt ${a.includes(i) ? 'sel' : ''} ${sh && q.answer.includes(i) ? 'good' : ''}" data-i="${i}"><span class="lt">${LET[i]}</span><span class="tx">${esc(o)}${mark(i)}</span></div>`).join('')}
+      ${!sh && qMode === 'practice' ? `<button class="chk" ${a.length ? '' : 'disabled'}>Check answer</button>` : ''}
+      ${sh ? `<div class="why"><p>${esc(q.rationale)}</p>
+        ${(q.sources || []).length ? `<ul>${q.sources.map(s => `<li><b>${esc(s.file)}</b>${s.loc ? ', ' + esc(s.loc) : ''}${s.quote ? `: <q>${esc(s.quote)}</q>` : ''}</li>`).join('')}</ul>` : ''}
+        <div class="qf">${q.plan_item ? `<span class="tag bl">Test plan: ${esc(q.plan_item)}</span>` : '<span class="tag">Slide topic</span>'}
+        ${part ? (pod ? `<button class="lis" data-p="${part.n}">🎧 Part ${part.n}: ${esc(part.title)}</button>` : `<span class="tag">🎧 Part ${part.n}: ${esc(part.title)}</span>`) : q.in_podcast === false ? '<span class="tag wa">Not covered in the podcast</span>' : ''}</div></div>` : ''}
+    </div>`;
+  }).join('') + (!finished && qMode === 'exam' && list.length ? '<button class="grade" id="qGrade">Grade the quiz</button>' : '');
+  qNote();
+}
+$('qBody').addEventListener('click', async e => {
+  if (!Q) return;
+  const now = Q.state.now, all = Q.quiz.questions || [];
+  if (e.target.closest('#qGrade')) {
+    const list = now.only ? all.filter(q => now.only.includes(q.n)) : all, blank = list.filter(q => !(now.answers[q.n] || []).length).length;
+    if (blank && !confirm(`${blank} question${blank > 1 ? 's are' : ' is'} not answered. Grade anyway?`)) return;
+    now.done = true; qSave(); renderQuiz(); $('qList').scrollTop = 0; return;
+  }
+  const card = e.target.closest('.q'); if (!card) return;
+  const q = all.find(x => x.n === +card.dataset.n); if (!q) return;
+  const lis = e.target.closest('.lis');
+  if (lis) {                          // hear that part of the podcast again
+    const pod = saved.find(m => m.script && m.script.episode === Q.episode); if (!pod) return;
+    await openPodcast(pod.id, true);
+    for (let i = 0; i < 40 && P && !P.ready; i++) await new Promise(r => setTimeout(r, 100));
+    const k = P ? P.parts.findIndex(p => p.n === +lis.dataset.p) : -1;
+    if (k >= 0) seek(P.parts[k].start, true);
+    return;
+  }
+  if (now.done || now.shown[q.n]) return;
+  const opt = e.target.closest('.opt'), a = now.answers[q.n] || [];
+  if (opt) { const i = +opt.dataset.i; now.answers[q.n] = q.type === 'select_all' ? (a.includes(i) ? a.filter(x => x !== i) : a.concat(i)) : [i]; qSave(); renderQuiz(); }
+  else if (e.target.closest('.chk') && a.length) { now.shown[q.n] = true; qSave(); renderQuiz(); }
+});
+document.querySelectorAll('#qMode button').forEach(b => b.onclick = () => { qMode = localStorage.quizMode = b.dataset.m; renderQuiz(); });
+$('qReset').onclick = () => { if (!Q || !confirm('Clear your answers and start this quiz again?')) return; Q.state.now = blankNow(); qSave(); renderQuiz(); $('qList').scrollTop = 0; };
+$('qRetry').onclick = () => {
+  if (!Q) return;
+  const now = Q.state.now, all = Q.quiz.questions || [], list = now.only ? all.filter(q => now.only.includes(q.n)) : all;
+  const miss = list.filter(q => { const a = now.answers[q.n] || []; return !(a.length === q.answer.length && q.answer.every(i => a.includes(i))); }).map(q => q.n);
+  if (!miss.length) return;
+  Q.state.now = Object.assign(blankNow(), { only: miss }); qSave(); renderQuiz(); $('qList').scrollTop = 0;
+};
+$('qSyncBtn').onclick = () => syncQuizzes(true);
+$('qBack').onclick = () => history.state === 'quiz' ? history.back() : showLib();
+$('plQuiz').onclick = () => cur && cur.script && openQuiz(cur.script.episode);
+addEventListener('online', () => syncQuizzes());             // back online: send what was answered offline, fetch what is newer
+addEventListener('offline', qNote);
+
 /* ---------------- start ---------------- */
-document.addEventListener('visibilitychange', () => { if (document.hidden) savePos(); else if (P) render(true); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) savePos(); else { if (P) render(true); syncQuizzes(); } });
 addEventListener('pagehide', savePos);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 renderLib().then(async () => {
